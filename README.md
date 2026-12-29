@@ -41,3 +41,17 @@ Proposed authority for later milestones: TerraVoxel for world and mob logic, wit
 ## Mapping diagnostics
 
 `/terrabridge status` now includes raw Terraria tile and drop IDs when the palette is available. In Minecraft, `/terrabridge registry <term>` searches the actually installed block, item and entity registries (first 25 matches). These are read-only diagnostics, not automatic mappings. See [the rendering audit](docs/rendering.md).
+
+## Strict-content test mode
+
+Strict policy is opt-in per world. It starts with an empty allowlist, so populate it before enabling it. No existing items, mobs, registries, or terrain are deleted. This is an early server-side guard, not full content stripping or crossplay.
+
+- `/terrabridge strict status`
+- `/terrabridge strict allow block minecraft:stone` (example only; verify actual mapping first)
+- `/terrabridge strict allow item minecraft:stone` (block and item are independent)
+- `/terrabridge strict allow entity <namespace:id>`
+- `/terrabridge strict deny block <namespace:id>` (other categories supported)
+- `/terrabridge strict on` / `/terrabridge strict off`
+- `/terrabridge strict reload` after editing `terrabridge-strict.json` at the root of that world.
+
+Operator permission level 4 required. Applies in all dimensions of the selected world when enabled. Blocks ordinary placement, item use, interaction with unmapped blocks/entities, attacking with unmapped items or against unmapped entities, pickup of disallowed items, and mob spawn position checks. Empty hands, air, and player entities remain usable. Existing blocks may be mined with allowed tools; items on the ground are not removed. No automatic matching, terrain replacement, recipe/trade/loot table filtering, creative-tab filtering, inventory cleanup, or comprehensive bypass protection yet. Use disposable test worlds. Strict off restores normal behavior, except legitimate gameplay changes performed while enabled remain.

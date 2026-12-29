@@ -19,13 +19,16 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 @Mod("terrabridge")
 public final class TerraBridge {
     private final AtomicBoolean busy = new AtomicBoolean();
+    private final StrictMode strict = new StrictMode();
     public TerraBridge() {
         NeoForge.EVENT_BUS.addListener(this::register);
+        strict.register();
     }
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("terrabridge")
             .requires(source -> source.hasPermission(2))
             .then(Commands.literal("status").executes(ctx -> status(ctx.getSource())))
+            .then(strict.commands())
             .then(Commands.literal("registry").then(Commands.argument("term", StringArgumentType.greedyString())
                 .executes(ctx -> registry(ctx.getSource(), StringArgumentType.getString(ctx, "term"))))));
     }
