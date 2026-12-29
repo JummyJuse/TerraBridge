@@ -1,0 +1,130 @@
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace TerraBridge;
+
+public sealed class BridgeSystem : ModSystem
+{
+    private const string NotReady = "{\"v\":1,\"ready\":false,\"error\":\"not_active\"}";
+    private TcpListener? listener;
+    private CancellationTokenSource? cancellation;
+    private volatile string snapshot = NotReady;
+    private int ticks;
+    private PropertyInfo? activeProperty, gameProperty;
+    private FieldInfo? worldField, playerField, positionField;
+    private MethodInfo? getBlock, isLoaded;
+
+    public string Status => listener == null ? "TerraBridge stopped." : snapshot;
+
+    public string StartBridge()
+    {
+        if (listener != null) return "TerraBridge already started.";
+        if (!ModLoader.TryGetMod("TerraVoxel", out var mod)) return "TerraVoxel is not loaded.";
+        try
+        {
+            var assembly = mod.GetType().Assembly;
+            var system = assembly.GetType("TerraVoxel.Core.VoxelSystem", true)!;
+            var game = assembly.GetType("TerraVoxel.Core.VoxelGame", true)!;
+            var world = assembly.GetType("TerraVoxel.World.VoxelWorld", true)!;
+            var player = assembly.GetType("TerraVoxel.Physics.PlayerController", true)!;
+            activeProperty = system.GetProperty("Active");
+            gameProperty = system.GetProperty("Game");
+            worldField = game.GetField("World");
+            playerField = game.GetField("Player");
+            positionField = player.GetField("Position");
+            Type[] coordinates = { typeof(int), typeof(int), typeof(int) };
+            getBlock = world.GetMethod("GetBlock", coordinates);
+            isLoaded = world.GetMethod("IsLoaded", coordinates);
+            if (activeProperty == null || gameProperty == null || worldField == null || playerField == null ||
+                positionField == null || getBlock == null || isLoaded == null)
+                return "TerraVoxel public interface has changed.";
+            if (activeProperty.GetValue(null) is not true) return "Enter an active TerraVoxel world first.";
+            var local = new TcpListener(IPAddress.Loopback, 37651);
+            local.Start(4);
+            listener = local;
+            cancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
+            Capture();
+            _ = Task.Run(() => Serve(local, token));
+            return "TerraBridge started on 127.0.0.1:37651. Read-only.";
+        }
+        catch (Exception e)
+        {
+            StopBridge();
+            return "TerraBridge start failed: " + e.GetType().Name;
+        }
+    }
+
+    public override void PostUpdateEverything()
+    {
+        if (listener == null) return;
+        if (Main.netMode != NetmodeID.SinglePlayer) { StopBridge(); return; }
+        if (++ticks % 10 == 0) Capture();
+    }
+
+    private void Capture()
+    {
+        try
+        {
+            if (activeProperty?.GetValue(null) is not true) { snapshot = NotReady; return; }
+            object? game = gameProperty?.GetValue(null);
+            if (game == null) { snapshot = NotReady; return; }
+            object? world = worldField?.GetValue(game);
+            object? player = playerField?.GetValue(game);
+            if (world == null || player == null || positionField?.GetValue(player) is not Vector3 pos ||
+                !float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z))
+            { snapshot = NotReady; return; }
+            int x = (int)Math.Floor(pos.X), y = (int)Math.Floor(pos.Y) - 1, z = (int)Math.Floor(pos.Z);
+            object[] args = { x, y, z };
+            bool loaded = isLoaded?.Invoke(world, args) is true;
+            byte? block = loaded ? (byte?)getBlock!.Invoke(world, args) : null;
+            snapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
+                sampleX = x, sampleY = y, sampleZ = z, loaded, block });
+        }
+        catch { snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
+    }
+
+    private async Task Serve(TcpListener local, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                using var client = await local.AcceptTcpClientAsync(token);
+                using var stream = client.GetStream();
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(1000);
+                byte[] bytes = Encoding.UTF8.GetBytes(snapshot + "\n");
+                await stream.WriteAsync(bytes, timeout.Token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+            catch (ObjectDisposedException) { break; }
+            catch (SocketException) when (token.IsCancellationRequested) { break; }
+            catch (Exception) { if (token.IsCancellationRequested) break; await Task.Delay(100); }
+        }
+    }
+
+    public void StopBridge()
+    {
+        cancellation?.Cancel();
+        listener?.Stop();
+        cancellation?.Dispose();
+        cancellation = null;
+        listener = null;
+        snapshot = NotReady;
+        ticks = 0;
+    }
+
+    public override void OnWorldUnload() => StopBridge();
+    public override void Unload() => StopBridge();
+}

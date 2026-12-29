@@ -1,0 +1,1 @@
+Experimental opt-in local read-only bridge for TerraVoxel. Requires a separately installed TerraVoxel at runtime. No world edits or full crossplay yet.

@@ -1,0 +1,4 @@
+displayName = TerraBridge
+author = TerraBridge contributors
+version = 0.1.0
+side = Both

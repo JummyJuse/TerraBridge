@@ -1,0 +1,10 @@
+.gradle/
+build/
+run/
+bin/
+obj/
+*.jar
+*.tmod
+*.dll
+*.pdb
+.idea/
