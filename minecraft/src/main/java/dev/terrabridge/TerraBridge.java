@@ -2,6 +2,11 @@ package dev.terrabridge;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.core.registries.BuiltInRegistries;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Stream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.commands.CommandSourceStack;
@@ -20,8 +25,30 @@ public final class TerraBridge {
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("terrabridge")
             .requires(source -> source.hasPermission(2))
-            .then(Commands.literal("status").executes(ctx -> status(ctx.getSource()))));
+            .then(Commands.literal("status").executes(ctx -> status(ctx.getSource())))
+            .then(Commands.literal("registry").then(Commands.argument("term", StringArgumentType.greedyString())
+                .executes(ctx -> registry(ctx.getSource(), StringArgumentType.getString(ctx, "term"))))));
     }
+    private int registry(CommandSourceStack source, String query) {
+        String term = query.strip().toLowerCase(Locale.ROOT);
+        if (term.isEmpty()) return 0;
+        List<String> matches = Stream.of(
+            BuiltInRegistries.BLOCK.keySet().stream().map(id -> "block " + id),
+            BuiltInRegistries.ITEM.keySet().stream().map(id -> "item " + id),
+            BuiltInRegistries.ENTITY_TYPE.keySet().stream().map(id -> "entity " + id))
+            .flatMap(s -> s)
+            .filter(id -> id.contains(term))
+            .sorted().limit(25).toList();
+        source.sendSuccess(() -> Component.literal("Registry matches (up to 25): " + matches.size()), false);
+        for (String match : matches)
+            source.sendSuccess(() -> Component.literal(match), false);
+        return matches.size();
+    }
+
+    private static String optionalId(JsonObject data, String name) {
+        return data.has(name) && !data.get(name).isJsonNull() ? data.get(name).getAsString() : "unknown";
+    }
+
     private int status(CommandSourceStack source) {
         if (!busy.compareAndSet(false, true)) {
             source.sendFailure(Component.literal("TerraBridge: request already running"));
@@ -40,6 +67,7 @@ public final class TerraBridge {
                         data.get("x").getAsDouble(), data.get("y").getAsDouble(), data.get("z").getAsDouble(),
                         data.get("sampleX").getAsInt(), data.get("sampleY").getAsInt(), data.get("sampleZ").getAsInt(),
                         data.get("loaded").getAsBoolean() ? data.get("block").getAsInt() : "unloaded");
+                    message += " | Terraria tile=" + optionalId(data, "tileId") + ", drop=" + optionalId(data, "dropId");
                 }
             } catch (Exception e) {
                 message = "TerraBridge: unable to read local snapshot (" + e.getClass().getSimpleName() + "). Start the Terraria bridge first.";

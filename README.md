@@ -37,3 +37,7 @@ The listener binds only to IPv4 loopback port 37651. Minecraft reads data asynch
 5. Add item transfers, entity synchronization, then combat and progression.
 
 Proposed authority for later milestones: TerraVoxel for world and mob logic, with a Minecraft server as a mirror. This is subject to runtime verification.
+
+## Mapping diagnostics
+
+`/terrabridge status` now includes raw Terraria tile and drop IDs when the palette is available. In Minecraft, `/terrabridge registry <term>` searches the actually installed block, item and entity registries (first 25 matches). These are read-only diagnostics, not automatic mappings. See [the rendering audit](docs/rendering.md).

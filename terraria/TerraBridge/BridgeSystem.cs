@@ -23,6 +23,7 @@ public sealed class BridgeSystem : ModSystem
     private PropertyInfo? activeProperty, gameProperty;
     private FieldInfo? worldField, playerField, positionField;
     private MethodInfo? getBlock, isLoaded;
+    private FieldInfo? tileTypeField, dropField;
 
     public string Status => listener == null ? "TerraBridge stopped." : snapshot;
 
@@ -45,6 +46,9 @@ public sealed class BridgeSystem : ModSystem
             Type[] coordinates = { typeof(int), typeof(int), typeof(int) };
             getBlock = world.GetMethod("GetBlock", coordinates);
             isLoaded = world.GetMethod("IsLoaded", coordinates);
+            var blocks = assembly.GetType("TerraVoxel.World.Blocks");
+            tileTypeField = blocks?.GetField("TileType", BindingFlags.Public | BindingFlags.Static);
+            dropField = blocks?.GetField("Drop", BindingFlags.Public | BindingFlags.Static);
             if (activeProperty == null || gameProperty == null || worldField == null || playerField == null ||
                 positionField == null || getBlock == null || isLoaded == null)
                 return "TerraVoxel public interface has changed.";
@@ -88,10 +92,24 @@ public sealed class BridgeSystem : ModSystem
             object[] args = { x, y, z };
             bool loaded = isLoaded?.Invoke(world, args) is true;
             byte? block = loaded ? (byte?)getBlock!.Invoke(world, args) : null;
+            int? tileId = ReadPaletteEntry(tileTypeField, block);
+            int? dropId = ReadPaletteEntry(dropField, block);
             snapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
-                sampleX = x, sampleY = y, sampleZ = z, loaded, block });
+                sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId });
         }
         catch { snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
+    }
+
+    // The published runtime palette is optional; never assume a missing ID means air.
+    private static int? ReadPaletteEntry(FieldInfo? field, byte? index)
+    {
+        if (index == null || field == null) return null;
+        try
+        {
+            return field.GetValue(null) is int[] values && index.Value < values.Length
+                ? values[index.Value] : null;
+        }
+        catch { return null; }
     }
 
     private async Task Serve(TcpListener local, CancellationToken token)
