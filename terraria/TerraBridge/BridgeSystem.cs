@@ -25,7 +25,7 @@ public sealed class BridgeSystem : ModSystem
     private PropertyInfo? activeProperty, gameProperty;
     private FieldInfo? worldField, playerField, positionField;
     private MethodInfo? getBlock, isLoaded;
-    private FieldInfo? tileTypeField, dropField;
+    private FieldInfo? tileTypeField, dropField, solidField;
 
     public string Status => listener == null ? "TerraBridge stopped." : snapshot;
 
@@ -51,6 +51,7 @@ public sealed class BridgeSystem : ModSystem
             var blocks = assembly.GetType("TerraVoxel.World.Blocks");
             tileTypeField = blocks?.GetField("TileType", BindingFlags.Public | BindingFlags.Static);
             dropField = blocks?.GetField("Drop", BindingFlags.Public | BindingFlags.Static);
+            solidField = blocks?.GetField("Solid", BindingFlags.Public | BindingFlags.Static);
             if (activeProperty == null || gameProperty == null || worldField == null || playerField == null ||
                 positionField == null || getBlock == null || isLoaded == null)
                 return "TerraVoxel public interface has changed.";
@@ -116,9 +117,36 @@ public sealed class BridgeSystem : ModSystem
             int? tileId = ReadPaletteEntry(tileTypeField, block);
             int? dropId = ReadPaletteEntry(dropField, block);
             snapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
-                sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId });
+                sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId,
+                region = ReadRegion(world, x - 3, y - 2, z - 3) });
         }
         catch { snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
+    }
+
+    // 343 cells, sampled only on the game thread; unloaded cells remain unknown.
+    private object? ReadRegion(object world, int ox, int oy, int oz)
+    {
+        try
+        {
+            const int size = 7;
+            var loadedAt = (Func<int, int, int, bool>)isLoaded!.CreateDelegate(typeof(Func<int, int, int, bool>), world);
+            var blockAt = (Func<int, int, int, byte>)getBlock!.CreateDelegate(typeof(Func<int, int, int, byte>), world);
+            var solid = solidField?.GetValue(null) as bool[];
+            byte[] ids = new byte[size * size * size], flags = new byte[ids.Length];
+            int i = 0;
+            for (int dy = 0; dy < size; dy++)
+                for (int dz = 0; dz < size; dz++)
+                    for (int dx = 0; dx < size; dx++, i++)
+                    {
+                        if (!loadedAt(ox + dx, oy + dy, oz + dz)) continue;
+                        byte id = blockAt(ox + dx, oy + dy, oz + dz);
+                        ids[i] = id;
+                        flags[i] = solid != null && id < solid.Length
+                            ? (byte)(solid[id] ? 2 : 1) : (byte)3;
+                    }
+            return new { ox, oy, oz, size, ids, flags };
+        }
+        catch { return null; }
     }
 
     // The published runtime palette is optional; never assume a missing ID means air.

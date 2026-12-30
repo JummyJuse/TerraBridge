@@ -27,7 +27,9 @@ public final class TerraBridge {
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("terrabridge")
             .requires(source -> source.hasPermission(2))
-            .then(Commands.literal("status").executes(ctx -> status(ctx.getSource())))
+            .then(Commands.literal("status").executes(ctx -> request(ctx.getSource(), "status")))
+            .then(Commands.literal("scan").executes(ctx -> request(ctx.getSource(), "scan")))
+            .then(Commands.literal("preview").executes(ctx -> request(ctx.getSource(), "preview")))
             .then(strict.commands())
             .then(Commands.literal("registry").then(Commands.argument("term", StringArgumentType.greedyString())
                 .executes(ctx -> registry(ctx.getSource(), StringArgumentType.getString(ctx, "term"))))));
@@ -52,18 +54,27 @@ public final class TerraBridge {
         return data.has(name) && !data.get(name).isJsonNull() ? data.get(name).getAsString() : "unknown";
     }
 
-    private int status(CommandSourceStack source) {
+    private int request(CommandSourceStack source, String mode) {
         if (!busy.compareAndSet(false, true)) {
             source.sendFailure(Component.literal("TerraBridge: request already running"));
             return 0;
         }
         CompletableFuture.runAsync(() -> {
             String message;
+            RegionSnapshot preview = null;
             try {
                 JsonObject data = JsonParser.parseString(SnapshotClient.read()).getAsJsonObject();
                 if (data.get("v").getAsInt() != 1) throw new IllegalArgumentException("Protocol version mismatch");
                 if (!data.get("ready").getAsBoolean()) {
                     message = "TerraBridge: not ready (" + data.get("error").getAsString() + ")";
+                } else if (!mode.equals("status")) {
+                    if (!data.has("region") || data.get("region").isJsonNull()) {
+                        message = "No terrain sample. Update Terraria adapter, press F8, try again.";
+                    } else {
+                        RegionSnapshot region = RegionSnapshot.parse(data.getAsJsonObject("region"));
+                        message = region.summary();
+                        if (mode.equals("preview")) preview = region;
+                    }
                 } else {
                     message = String.format(java.util.Locale.ROOT,
                         "TerraVoxel XYZ %.2f, %.2f, %.2f | block [%d,%d,%d] = %s",
@@ -78,7 +89,14 @@ public final class TerraBridge {
                 busy.set(false);
             }
             String result = message;
-            source.getServer().execute(() -> source.sendSuccess(() -> Component.literal(result), false));
+            RegionSnapshot render = preview;
+            source.getServer().execute(() -> {
+                source.sendSuccess(() -> Component.literal(result), false);
+                if (render != null) {
+                    render.preview(source);
+                    source.sendSuccess(() -> Component.literal("White particles: solid cells, flame: sample center. Look east and up."), false);
+                }
+            });
         });
         return 1;
     }

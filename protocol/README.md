@@ -11,3 +11,5 @@ Values are raw TerraVoxel positions, not yet converted to Minecraft coordinates.
 The listener is opt-in and single-player only, with no persistent data. A future writable protocol requires authentication, coordinate conversion, ownership, replay protection, rate limits and validated mutations.
 
 Optional v1 sample fields `tileId` and `dropId` are raw Terraria registry values read from TerraVoxel's public block palette, or null when unavailable. Negative values are preserved as reported; do not infer semantics. They are hints for an explicit mapping, not Minecraft registry IDs.
+
+Optional `region` snapshot: `ox`, `oy`, `oz` are raw integer origin coordinates; `size` is 7; `ids` and `flags` are base64-encoded arrays of exactly 343 bytes, indexed as `(dy * 7 + dz) * 7 + dx`. Flag 0 = unloaded (ID meaningless), 1 = loaded nonsolid, 2 = loaded solid, 3 = loaded but solidity unknown. A missing or null region is supported by old readers. It is a bounded game-thread sample, not an exact collision mesh. All raw IDs are version-dependent.
