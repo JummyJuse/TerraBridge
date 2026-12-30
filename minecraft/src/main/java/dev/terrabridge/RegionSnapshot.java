@@ -22,6 +22,7 @@ final class RegionSnapshot {
         for (byte flag : flags) if (flag < 0 || flag > 3) throw new IllegalArgumentException("Region flag");
         return new RegionSnapshot(o.get("ox").getAsInt(), o.get("oy").getAsInt(), o.get("oz").getAsInt(), ids, flags);
     }
+    boolean solidAt(int x, int y, int z) { return flags[(y * SIDE + z) * SIDE + x] == 2; }
     String summary() {
         int solid = 0, nonSolid = 0, unloaded = 0, unknown = 0;
         var kinds = new HashSet<Integer>();

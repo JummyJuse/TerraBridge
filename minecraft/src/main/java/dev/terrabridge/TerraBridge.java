@@ -20,9 +20,11 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 public final class TerraBridge {
     private final AtomicBoolean busy = new AtomicBoolean();
     private final StrictMode strict = new StrictMode();
+    private final LiveMirror mirror = new LiveMirror();
     public TerraBridge() {
         NeoForge.EVENT_BUS.addListener(this::register);
         strict.register();
+        mirror.register();
     }
     private void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("terrabridge")
@@ -31,6 +33,7 @@ public final class TerraBridge {
             .then(Commands.literal("scan").executes(ctx -> request(ctx.getSource(), "scan")))
             .then(Commands.literal("preview").executes(ctx -> request(ctx.getSource(), "preview")))
             .then(strict.commands())
+            .then(mirror.commands())
             .then(Commands.literal("registry").then(Commands.argument("term", StringArgumentType.greedyString())
                 .executes(ctx -> registry(ctx.getSource(), StringArgumentType.getString(ctx, "term"))))));
     }
