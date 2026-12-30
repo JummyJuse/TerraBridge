@@ -74,3 +74,8 @@ Run `/terrabridge mirror aligned` instead of `mirror start`. The first sample fi
 ## Wider stream test
 
 Update both TerraBridge adapters, start Terraria in single-player and press F8. In Minecraft, run `/terrabridge mirror wide` from a disposable, open-air test world. This streams a 15×15×15 cube (3375 cells), with a 32768-cell cache and 48-cell displacement limit per axis. Both aligned modes now place a flame at the fractional player position transformed with the terrain offset, not just the center cell. The marker is diagnostic, not an avatar. The same conflict and cleanup rules apply; the bigger region needs more empty space and may cost more performance. Stop with `/terrabridge mirror stop`. The 7-cell modes remain unchanged in size. No Confluence needed.
+
+
+## Remote avatar test
+
+With the wide-compatible Terraria adapter running, install the new Minecraft build and run `/terrabridge mirror avatar` in a disposable single-player world with cheats enabled and empty space. The wide terrain stream now has a named, client-only Minecraft mannequin at the remote player's translated position. Its motion is interpolated over ten Minecraft ticks and its heading is estimated from horizontal movement. It does not represent actual TerraVoxel models, look direction, equipment or animations. It is not a server entity, so it cannot be attacked or saved; stop removes it from the client. The older `/terrabridge mirror wide` remains the flame-marker test. Stop before leaving the world. The Terraria adapter is unchanged for this milestone.

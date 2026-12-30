@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -35,12 +36,13 @@ final class LiveMirror {
         final CommandSourceStack owner;
         final Map<BlockPos, BlockState> placed = new HashMap<>();
         final Set<BlockPos> visited = new HashSet<>();
-        final boolean aligned, wide;
+        final boolean aligned, wide, avatarMode;
+        RemoteAvatar avatar;
         final int side;
         RegionSnapshot first;
         CompletableFuture<Frame> pending;
         int ticks, failures;
-        Session(CommandSourceStack s, BlockPos p, boolean aligned, boolean wide) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; this.wide = wide; side = wide ? 15 : SIDE; }
+        Session(CommandSourceStack s, BlockPos p, boolean aligned, boolean wide, boolean avatarMode) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; this.wide = wide; this.avatarMode = avatarMode; side = wide ? 15 : SIDE; }
         boolean inside(BlockPos p) {
             if (aligned) return visited.contains(p);
             int x = p.getX() - origin.getX(), y = p.getY() - origin.getY(), z = p.getZ() - origin.getZ();
@@ -57,16 +59,17 @@ final class LiveMirror {
 
     LiteralArgumentBuilder<CommandSourceStack> commands() {
         return Commands.literal("mirror").requires(s -> s.hasPermission(2))
-            .then(Commands.literal("start").executes(c -> start(c.getSource(), false, false)))
-            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true, false)))
-            .then(Commands.literal("wide").executes(c -> start(c.getSource(), true, true)))
+            .then(Commands.literal("start").executes(c -> start(c.getSource(), false, false, false)))
+            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true, false, false)))
+            .then(Commands.literal("wide").executes(c -> start(c.getSource(), true, true, false)))
+            .then(Commands.literal("avatar").executes(c -> start(c.getSource(), true, true, true)))
             .then(Commands.literal("stop").executes(c -> {
                 if (session == null) { c.getSource().sendFailure(Component.literal("No live mirror")); return 0; }
                 clear("Mirror stopped");
                 return 1;
             }))
             .then(Commands.literal("status").executes(c -> {
-                String status = session == null ? "Mirror off" : "Mirror " + (session.wide ? "wide" : session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size();
+                String status = session == null ? "Mirror off" : "Mirror " + (session.avatarMode ? "avatar" : session.wide ? "wide" : session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size();
                 c.getSource().sendSuccess(() -> Component.literal(status), false);
                 return 1;
             }));
@@ -76,14 +79,14 @@ final class LiveMirror {
         return !level.isOutsideBuildHeight(p) && level.hasChunkAt(p);
     }
 
-    private int start(CommandSourceStack source, boolean aligned, boolean wide) {
+    private int start(CommandSourceStack source, boolean aligned, boolean wide, boolean avatarMode) {
         if (session != null) { source.sendFailure(Component.literal("Stop the current mirror first")); return 0; }
-        if (source.getEntity() == null || !source.getServer().isSingleplayer()) {
+        if (!(source.getEntity() instanceof ServerPlayer) || !source.getServer().isSingleplayer()) {
             source.sendFailure(Component.literal("Use a disposable single-player world for this test")); return 0;
         }
         int side = wide ? 15 : SIDE;
         BlockPos p = BlockPos.containing(source.getPosition()).offset(5, 3, -side / 2);
-        Session next = new Session(source, p, aligned, wide);
+        Session next = new Session(source, p, aligned, wide, avatarMode);
         for (int y = 0; y < side; y++) for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
             BlockPos at = p.offset(x, y, z);
             if (!available(next.level, at) || !next.level.getBlockState(at).equals(AIR)) {
@@ -92,7 +95,7 @@ final class LiveMirror {
             }
         }
         session = next;
-        source.sendSuccess(() -> Component.literal((wide ? "Wide mirror started" : aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
+        source.sendSuccess(() -> Component.literal((avatarMode ? "Avatar mirror started" : wide ? "Wide mirror started" : aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
         return 1;
     }
 
@@ -112,6 +115,10 @@ final class LiveMirror {
     private void tick(ServerTickEvent.Post event) {
         Session s = session;
         if (s == null || s.level.getServer() != event.getServer()) return;
+        if (!(s.owner.getEntity() instanceof ServerPlayer owner) || owner.level() != s.level ||
+            event.getServer().getPlayerList().getPlayer(owner.getUUID()) != owner) {
+            clear("Mirror stopped: player left or changed dimension"); return;
+        }
         if (s.pending != null && s.pending.isDone()) {
             Frame frame = s.pending.getNow(null);
             s.pending = null;
@@ -121,6 +128,12 @@ final class LiveMirror {
                 s.failures = 0;
                 if (!(s.aligned ? applyAligned(s, frame) : apply(s, region))) { clear("Mirror stopped: area changed, unloaded, or test bounds reached"); return; }
             } else if (++s.failures >= 5) { clear("Mirror stopped: Terraria connection lost"); return; }
+        }
+        if (s.avatar != null) {
+            if (!available(s.level, BlockPos.containing(s.avatar.position()))) {
+                clear("Mirror stopped: avatar area unloaded"); return;
+            }
+            s.avatar.tick();
         }
         if (++s.ticks % 10 == 0 && s.pending == null) s.pending = CompletableFuture.supplyAsync(() -> fetch(s.wide));
     }
@@ -183,7 +196,12 @@ final class LiveMirror {
         double px = s.origin.getX() + frame.x() - s.first.originX();
         double py = s.origin.getY() + frame.y() - s.first.originY();
         double pz = s.origin.getZ() + frame.z() - s.first.originZ();
-        s.level.sendParticles(ParticleTypes.FLAME, px, py, pz, 1, 0, 0, 0, 0);
+        if (s.avatarMode) {
+            var point = new net.minecraft.world.phys.Vec3(px, py, pz);
+            if (!available(s.level, BlockPos.containing(point))) return false;
+            if (s.avatar == null) s.avatar = new RemoteAvatar((ServerPlayer)s.owner.getEntity(), point);
+            else s.avatar.target(point);
+        } else s.level.sendParticles(ParticleTypes.FLAME, px, py, pz, 1, 0, 0, 0, 0);
         return true;
     }
 
@@ -191,6 +209,7 @@ final class LiveMirror {
         Session s = session;
         session = null;
         if (s == null) return;
+        if (s.avatar != null) s.avatar.close();
         int left = 0;
         for (var e : s.placed.entrySet()) {
             BlockPos p = e.getKey();
