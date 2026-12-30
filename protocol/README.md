@@ -19,3 +19,6 @@ Wide region: `size` is 15 and both arrays have 3375 bytes. Index is `(dy * size 
 
 
 Optional linked test: ASCII `P` followed by exactly three big-endian IEEE 754 doubles (raw TerraVoxel X, Y, Z, 24 bytes). This requests the wide snapshot and publishes an ephemeral peer position; nonfinite or out-of-range values are ignored. `peerState` is the last game-thread marker status, not an immediate acknowledgment. The receiver expires the position after two seconds. Only a visual marker may be emitted; no authoritative game state is changed.
+
+
+Confirmed test break: ASCII `B` followed by three signed big-endian 32-bit coordinates and one expected raw byte ID (13 bytes). Response is a short JSON line with `v` and `edit`: queued/busy/rejected/unsupported. A queued request is not authorization; only a physical F9 press on the active local Terraria client can consume one pending plain-dirt edit, within 15 seconds, after game-thread validation. No automatic writes from the wire. The wide snapshot includes `editState` as a later diagnostic. This is not a general-purpose writable protocol.

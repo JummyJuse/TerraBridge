@@ -27,7 +27,13 @@ public sealed class BridgeSystem : ModSystem
     private RemoteMarker? marker;
     private string peerState = "waiting";
     private int ticks;
-    private bool hotkeyWasDown;
+    private bool hotkeyWasDown, confirmWasDown;
+    private readonly object editLock = new();
+    private sealed record PendingEdit(int X, int Y, int Z, byte Expected, long Received);
+    private PendingEdit? pendingEdit;
+    private string editState = "idle";
+    private MethodInfo? setBlock, objectAt, holdsUpChest, liquidLevel, getExtra;
+    private byte dirtId, airId;
     private PropertyInfo? activeProperty, gameProperty;
     private FieldInfo? worldField, playerField, positionField;
     private MethodInfo? getBlock, isLoaded;
@@ -55,6 +61,17 @@ public sealed class BridgeSystem : ModSystem
             Type[] coordinates = { typeof(int), typeof(int), typeof(int) };
             getBlock = world.GetMethod("GetBlock", coordinates);
             isLoaded = world.GetMethod("IsLoaded", coordinates);
+            var blockIds = assembly.GetType("TerraVoxel.World.BlockId");
+            setBlock = world.GetMethod("SetBlock", new[] { typeof(int), typeof(int), typeof(int), typeof(byte) });
+            objectAt = world.GetMethod("ObjectAt", coordinates);
+            holdsUpChest = world.GetMethod("HoldsUpChest", coordinates);
+            liquidLevel = world.GetMethod("LiquidLevel", coordinates);
+            getExtra = world.GetMethod("GetExtra", coordinates);
+            if (blockIds?.GetField("Dirt")?.GetRawConstantValue() is byte dirt &&
+                blockIds.GetField("Air")?.GetRawConstantValue() is byte air && dirt != air &&
+                objectAt != null && holdsUpChest != null && liquidLevel != null && getExtra != null)
+            { dirtId = dirt; airId = air; }
+            else setBlock = null;
             var blocks = assembly.GetType("TerraVoxel.World.Blocks");
             tileTypeField = blocks?.GetField("TileType", BindingFlags.Public | BindingFlags.Static);
             dropField = blocks?.GetField("Drop", BindingFlags.Public | BindingFlags.Static);
@@ -70,7 +87,7 @@ public sealed class BridgeSystem : ModSystem
             var token = cancellation.Token;
             Capture();
             _ = Task.Run(() => Serve(local, token));
-            return "TerraBridge started on 127.0.0.1:37651. Read-only.";
+            return "TerraBridge started on 127.0.0.1:37651. Read-only unless you confirm a dirt test with F9.";
         }
         catch (Exception e)
         {
@@ -85,11 +102,14 @@ public sealed class BridgeSystem : ModSystem
     private void PollHotkey()
     {
         if (Main.dedServ) return;
-        bool down = Keyboard.GetState().IsKeyDown(Keys.F8);
-        bool pressed = down && !hotkeyWasDown;
+        var keys = Keyboard.GetState();
+        bool down = keys.IsKeyDown(Keys.F8), confirm = keys.IsKeyDown(Keys.F9);
+        bool pressed = down && !hotkeyWasDown, confirmPressed = confirm && !confirmWasDown;
         hotkeyWasDown = down;
-        if (!pressed || Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer ||
-            Main.instance == null || !Main.instance.IsActive) return;
+        confirmWasDown = confirm;
+        if (Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer || Main.instance == null || !Main.instance.IsActive) return;
+        if (confirmPressed && !pressed && listener != null) ConfirmEdit();
+        if (!pressed) return;
         string message;
         if (listener == null) message = StartBridge();
         else { StopBridge(); message = "TerraBridge stopped."; }
@@ -118,6 +138,7 @@ public sealed class BridgeSystem : ModSystem
                 !float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z))
             { snapshot = wideSnapshot = NotReady; return; }
             UpdatePeer(game, world, pos);
+            ReviewEdit(world, pos);
             int x = (int)Math.Floor(pos.X), y = (int)Math.Floor(pos.Y) - 1, z = (int)Math.Floor(pos.Z);
             object[] args = { x, y, z };
             bool loaded = isLoaded?.Invoke(world, args) is true;
@@ -125,14 +146,102 @@ public sealed class BridgeSystem : ModSystem
             int? tileId = ReadPaletteEntry(tileTypeField, block);
             int? dropId = ReadPaletteEntry(dropField, block);
             snapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
-                sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId, peerState,
+                sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId, peerState, editState, editDirtId = setBlock != null ? (int?)dirtId : null,
                 region = ReadRegion(world, x - 3, y - 2, z - 3, 7) });
             if (wideRequested && (ticks % 30 == 0 || wideSnapshot == NotReady))
                 wideSnapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
-                    sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId, peerState,
+                    sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId, peerState, editState, editDirtId = setBlock != null ? (int?)dirtId : null,
                     region = ReadRegion(world, x - 7, y - 6, z - 7, 15) });
         }
         catch { wideSnapshot = NotReady; snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
+    }
+
+    private void EditNotice(string message)
+    {
+        Main.NewText(message);
+        Mod.Logger.Info(message);
+    }
+
+    // No terrain writes occur on the socket thread. F9 is the explicit local approval.
+    private string QueueBreak(int x, int y, int z, byte expected)
+    {
+        lock (editLock)
+        {
+            if (setBlock == null) return "unsupported";
+            if (expected != dirtId || Math.Abs((long)x) > 10000000 || Math.Abs((long)y) > 10000000 || Math.Abs((long)z) > 10000000)
+                return "rejected";
+            if (pendingEdit != null) return "busy";
+            Peer? recent = peer;
+            if (recent == null || Environment.TickCount64 - recent.Received > 3000 ||
+                Vector3.DistanceSquared(recent.Position, new Vector3(x + .5f, y + .5f, z + .5f)) > 64)
+                return "rejected";
+            pendingEdit = new PendingEdit(x, y, z, expected, Environment.TickCount64);
+            editState = "queued";
+            return "queued";
+        }
+    }
+
+    private bool SafeDirt(object world, Vector3 local, PendingEdit edit)
+    {
+        if (!float.IsFinite(local.X) || !float.IsFinite(local.Y) || !float.IsFinite(local.Z)) return false;
+        var at = new Vector3(edit.X + .5f, edit.Y + .5f, edit.Z + .5f);
+        float dx = at.X - local.X, dz = at.Z - local.Z;
+        if (Vector3.DistanceSquared(local, at) > 144 || dx * dx + dz * dz < 2.25f) return false;
+        object[] args = { edit.X, edit.Y, edit.Z };
+        object[] above = { edit.X, edit.Y + 1, edit.Z };
+        return isLoaded?.Invoke(world, args) is true &&
+            getBlock?.Invoke(world, args) is byte current && current == edit.Expected && current == dirtId &&
+            objectAt?.Invoke(world, args) is false && objectAt?.Invoke(world, above) is false &&
+            holdsUpChest?.Invoke(world, args) is false &&
+            getExtra?.Invoke(world, args) is ushort extra && extra == 0 &&
+            liquidLevel?.Invoke(world, args) is int liquid && liquid == 0;
+    }
+
+    private void ReviewEdit(object world, Vector3 local)
+    {
+        lock (editLock)
+        {
+            PendingEdit? edit = pendingEdit;
+            if (edit == null) return;
+            if (Environment.TickCount64 - edit.Received > 15000)
+            { pendingEdit = null; editState = "expired"; return; }
+            if (editState != "queued") return;
+            try
+            {
+                if (!SafeDirt(world, local, edit))
+                { pendingEdit = null; editState = "rejected"; EditNotice("TerraBridge: test break rejected; choose plain dirt nearby, not under you."); return; }
+                editState = "confirm_f9";
+                EditNotice($"TerraBridge: remove ONE dirt block at {edit.X},{edit.Y},{edit.Z}? F9 within 15s confirms. Disposable worlds only.");
+            }
+            catch { pendingEdit = null; editState = "failed"; }
+        }
+    }
+
+    private void ConfirmEdit()
+    {
+        lock (editLock)
+        {
+            PendingEdit? edit = pendingEdit;
+            if (edit == null || editState != "confirm_f9") return;
+            pendingEdit = null; // consume before attempting, never replay a confirmed request
+            try
+            {
+                if (Environment.TickCount64 - edit.Received > 15000)
+                { editState = "expired"; return; }
+                object? game = gameProperty?.GetValue(null);
+                object? world = game == null ? null : worldField?.GetValue(game);
+                object? player = game == null ? null : playerField?.GetValue(game);
+                if (activeProperty?.GetValue(null) is not true || world == null || player == null ||
+                    positionField?.GetValue(player) is not Vector3 local || !SafeDirt(world, local, edit))
+                { editState = "rejected"; EditNotice("TerraBridge: test break no longer valid."); return; }
+                object[] args = { edit.X, edit.Y, edit.Z, airId };
+                bool changed = setBlock?.Invoke(world, args) is true;
+                editState = changed && getBlock?.Invoke(world, new object[] { edit.X, edit.Y, edit.Z }) is byte actual && actual == airId
+                    ? "applied" : "failed";
+                EditNotice("TerraBridge: test break " + editState + ".");
+            }
+            catch { editState = "failed"; EditNotice("TerraBridge: test break failed."); }
+        }
     }
 
     private void UpdatePeer(object game, object world, Vector3 local)
@@ -208,6 +317,17 @@ public sealed class BridgeSystem : ModSystem
                     if (await stream.ReadAsync(request.AsMemory(), timeout.Token) == 1)
                     {
                         wide = request[0] == (byte)'W' || request[0] == (byte)'P';
+                        if (request[0] == (byte)'B')
+                        {
+                            byte[] payload = new byte[13];
+                            await stream.ReadExactlyAsync(payload.AsMemory(), timeout.Token);
+                            string result = token.IsCancellationRequested ? "rejected" :
+                                QueueBreak(BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(0, 4)),
+                                    BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(4, 4)),
+                                    BinaryPrimitives.ReadInt32BigEndian(payload.AsSpan(8, 4)), payload[12]);
+                            await stream.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { v = 1, edit = result }) + "\n"), timeout.Token);
+                            continue;
+                        }
                         if (request[0] == (byte)'P')
                         {
                             byte[] payload = new byte[24];
@@ -244,6 +364,8 @@ public sealed class BridgeSystem : ModSystem
         peer = null;
         marker = null;
         peerState = "waiting";
+        lock (editLock) { pendingEdit = null; editState = "idle"; }
+        setBlock = null;
         ticks = 0;
     }
 
