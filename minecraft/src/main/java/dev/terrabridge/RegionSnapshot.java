@@ -22,7 +22,13 @@ final class RegionSnapshot {
         for (byte flag : flags) if (flag < 0 || flag > 3) throw new IllegalArgumentException("Region flag");
         return new RegionSnapshot(o.get("ox").getAsInt(), o.get("oy").getAsInt(), o.get("oz").getAsInt(), ids, flags);
     }
-    boolean solidAt(int x, int y, int z) { return flags[(y * SIDE + z) * SIDE + x] == 2; }
+    int originX() { return ox; }
+    int originY() { return oy; }
+    int originZ() { return oz; }
+    private int index(int x, int y, int z) { return (y * SIDE + z) * SIDE + x; }
+    boolean knownAt(int x, int y, int z) { byte f = flags[index(x,y,z)]; return f == 1 || f == 2; }
+    boolean solidAt(int x, int y, int z) { return flags[index(x,y,z)] == 2; }
+    int rawIdAt(int x, int y, int z) { return Byte.toUnsignedInt(ids[index(x,y,z)]); }
     String summary() {
         int solid = 0, nonSolid = 0, unloaded = 0, unknown = 0;
         var kinds = new HashSet<Integer>();
