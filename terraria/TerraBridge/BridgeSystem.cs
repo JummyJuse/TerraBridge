@@ -19,7 +19,8 @@ public sealed class BridgeSystem : ModSystem
     private const string NotReady = "{\"v\":1,\"ready\":false,\"error\":\"not_active\"}";
     private TcpListener? listener;
     private CancellationTokenSource? cancellation;
-    private volatile string snapshot = NotReady;
+    private volatile string snapshot = NotReady, wideSnapshot = NotReady;
+    private volatile bool wideRequested;
     private int ticks;
     private bool hotkeyWasDown;
     private PropertyInfo? activeProperty, gameProperty;
@@ -102,14 +103,14 @@ public sealed class BridgeSystem : ModSystem
     {
         try
         {
-            if (activeProperty?.GetValue(null) is not true) { snapshot = NotReady; return; }
+            if (activeProperty?.GetValue(null) is not true) { snapshot = wideSnapshot = NotReady; return; }
             object? game = gameProperty?.GetValue(null);
-            if (game == null) { snapshot = NotReady; return; }
+            if (game == null) { snapshot = wideSnapshot = NotReady; return; }
             object? world = worldField?.GetValue(game);
             object? player = playerField?.GetValue(game);
             if (world == null || player == null || positionField?.GetValue(player) is not Vector3 pos ||
                 !float.IsFinite(pos.X) || !float.IsFinite(pos.Y) || !float.IsFinite(pos.Z))
-            { snapshot = NotReady; return; }
+            { snapshot = wideSnapshot = NotReady; return; }
             int x = (int)Math.Floor(pos.X), y = (int)Math.Floor(pos.Y) - 1, z = (int)Math.Floor(pos.Z);
             object[] args = { x, y, z };
             bool loaded = isLoaded?.Invoke(world, args) is true;
@@ -118,17 +119,20 @@ public sealed class BridgeSystem : ModSystem
             int? dropId = ReadPaletteEntry(dropField, block);
             snapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
                 sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId,
-                region = ReadRegion(world, x - 3, y - 2, z - 3) });
+                region = ReadRegion(world, x - 3, y - 2, z - 3, 7) });
+            if (wideRequested && (ticks % 30 == 0 || wideSnapshot == NotReady))
+                wideSnapshot = JsonSerializer.Serialize(new { v = 1, ready = true, x = pos.X, y = pos.Y, z = pos.Z,
+                    sampleX = x, sampleY = y, sampleZ = z, loaded, block, tileId, dropId,
+                    region = ReadRegion(world, x - 7, y - 6, z - 7, 15) });
         }
-        catch { snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
+        catch { wideSnapshot = NotReady; snapshot = "{\"v\":1,\"ready\":false,\"error\":\"capture_failed\"}"; }
     }
 
-    // 343 cells, sampled only on the game thread; unloaded cells remain unknown.
-    private object? ReadRegion(object world, int ox, int oy, int oz)
+    // Bounded 7 or 15 cell cube, sampled on the game thread; unloaded cells remain unknown.
+    private object? ReadRegion(object world, int ox, int oy, int oz, int size)
     {
         try
         {
-            const int size = 7;
             var loadedAt = (Func<int, int, int, bool>)isLoaded!.CreateDelegate(typeof(Func<int, int, int, bool>), world);
             var blockAt = (Func<int, int, int, byte>)getBlock!.CreateDelegate(typeof(Func<int, int, int, byte>), world);
             var solid = solidField?.GetValue(null) as bool[];
@@ -171,7 +175,16 @@ public sealed class BridgeSystem : ModSystem
                 using var stream = client.GetStream();
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(1000);
-                byte[] bytes = Encoding.UTF8.GetBytes(snapshot + "\n");
+                // Legacy clients send nothing. A single W byte requests the larger sample.
+                for (int i = 0; i < 10 && client.Available == 0; i++) await Task.Delay(10, timeout.Token);
+                bool wide = false;
+                if (client.Available > 0)
+                {
+                    byte[] request = new byte[1];
+                    wide = await stream.ReadAsync(request.AsMemory(), timeout.Token) == 1 && request[0] == (byte)'W';
+                    if (wide) wideRequested = true;
+                }
+                byte[] bytes = Encoding.UTF8.GetBytes((wide ? wideSnapshot : snapshot) + "\n");
                 await stream.WriteAsync(bytes, timeout.Token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
@@ -188,7 +201,8 @@ public sealed class BridgeSystem : ModSystem
         cancellation?.Dispose();
         cancellation = null;
         listener = null;
-        snapshot = NotReady;
+        snapshot = wideSnapshot = NotReady;
+        wideRequested = false;
         ticks = 0;
     }
 

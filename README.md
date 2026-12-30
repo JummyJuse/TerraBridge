@@ -69,3 +69,8 @@ Use a disposable Minecraft single-player world with cheats enabled and ample emp
 ## Coordinate-aligned accumulating test
 
 Run `/terrabridge mirror aligned` instead of `mirror start`. The first sample fixes the coordinate offset between worlds. Known cells stay at the same Minecraft coordinates as the Terraria player walks; newly observed cells accumulate, and subsequent samples update only changed cells. Unknown/unloaded cells do not erase earlier data. Placeholder colors are raw-ID modulo eight (not real material mappings); a flame marks the sampled player cell. The session is bounded to 24 cells of displacement per axis and 8192 observed cells. It stops rather than overwrite conflicting Minecraft blocks or exceed bounds. `mirror stop` attempts cleanup of its own temporary cells; crashes/unloaded chunks can leave leftovers. Use a disposable world/free space, keep Strict Mode off, and stop before leaving. The old centered mode remains available with `mirror start`. This is still sampled one-way streaming, not multiplayer or full chunk/world streaming.
+
+
+## Wider stream test
+
+Update both TerraBridge adapters, start Terraria in single-player and press F8. In Minecraft, run `/terrabridge mirror wide` from a disposable, open-air test world. This streams a 15×15×15 cube (3375 cells), with a 32768-cell cache and 48-cell displacement limit per axis. Both aligned modes now place a flame at the fractional player position transformed with the terrain offset, not just the center cell. The marker is diagnostic, not an avatar. The same conflict and cleanup rules apply; the bigger region needs more empty space and may cost more performance. Stop with `/terrabridge mirror stop`. The 7-cell modes remain unchanged in size. No Confluence needed.

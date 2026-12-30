@@ -27,6 +27,7 @@ final class LiveMirror {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final BlockState[] COLORS = { Blocks.LIGHT_GRAY_CONCRETE.defaultBlockState(), Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.BROWN_CONCRETE.defaultBlockState(), Blocks.GREEN_CONCRETE.defaultBlockState(), Blocks.BLUE_CONCRETE.defaultBlockState(), Blocks.YELLOW_CONCRETE.defaultBlockState(), Blocks.RED_CONCRETE.defaultBlockState(), Blocks.WHITE_CONCRETE.defaultBlockState() };
     private Session session;
+    private record Frame(RegionSnapshot region, double x, double y, double z) {}
 
     private static final class Session {
         final ServerLevel level;
@@ -34,11 +35,12 @@ final class LiveMirror {
         final CommandSourceStack owner;
         final Map<BlockPos, BlockState> placed = new HashMap<>();
         final Set<BlockPos> visited = new HashSet<>();
-        final boolean aligned;
+        final boolean aligned, wide;
+        final int side;
         RegionSnapshot first;
-        CompletableFuture<RegionSnapshot> pending;
+        CompletableFuture<Frame> pending;
         int ticks, failures;
-        Session(CommandSourceStack s, BlockPos p, boolean aligned) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; }
+        Session(CommandSourceStack s, BlockPos p, boolean aligned, boolean wide) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; this.wide = wide; side = wide ? 15 : SIDE; }
         boolean inside(BlockPos p) {
             if (aligned) return visited.contains(p);
             int x = p.getX() - origin.getX(), y = p.getY() - origin.getY(), z = p.getZ() - origin.getZ();
@@ -55,15 +57,16 @@ final class LiveMirror {
 
     LiteralArgumentBuilder<CommandSourceStack> commands() {
         return Commands.literal("mirror").requires(s -> s.hasPermission(2))
-            .then(Commands.literal("start").executes(c -> start(c.getSource(), false)))
-            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true)))
+            .then(Commands.literal("start").executes(c -> start(c.getSource(), false, false)))
+            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true, false)))
+            .then(Commands.literal("wide").executes(c -> start(c.getSource(), true, true)))
             .then(Commands.literal("stop").executes(c -> {
                 if (session == null) { c.getSource().sendFailure(Component.literal("No live mirror")); return 0; }
                 clear("Mirror stopped");
                 return 1;
             }))
             .then(Commands.literal("status").executes(c -> {
-                String status = session == null ? "Mirror off" : "Mirror " + (session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size();
+                String status = session == null ? "Mirror off" : "Mirror " + (session.wide ? "wide" : session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size();
                 c.getSource().sendSuccess(() -> Component.literal(status), false);
                 return 1;
             }));
@@ -73,14 +76,15 @@ final class LiveMirror {
         return !level.isOutsideBuildHeight(p) && level.hasChunkAt(p);
     }
 
-    private int start(CommandSourceStack source, boolean aligned) {
+    private int start(CommandSourceStack source, boolean aligned, boolean wide) {
         if (session != null) { source.sendFailure(Component.literal("Stop the current mirror first")); return 0; }
         if (source.getEntity() == null || !source.getServer().isSingleplayer()) {
             source.sendFailure(Component.literal("Use a disposable single-player world for this test")); return 0;
         }
-        BlockPos p = BlockPos.containing(source.getPosition()).offset(5, 3, -3);
-        Session next = new Session(source, p, aligned);
-        for (int y = 0; y < SIDE; y++) for (int z = 0; z < SIDE; z++) for (int x = 0; x < SIDE; x++) {
+        int side = wide ? 15 : SIDE;
+        BlockPos p = BlockPos.containing(source.getPosition()).offset(5, 3, -side / 2);
+        Session next = new Session(source, p, aligned, wide);
+        for (int y = 0; y < side; y++) for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
             BlockPos at = p.offset(x, y, z);
             if (!available(next.level, at) || !next.level.getBlockState(at).equals(AIR)) {
                 source.sendFailure(Component.literal("Mirror area must be loaded and completely empty. Move to open sky, then retry."));
@@ -88,16 +92,20 @@ final class LiveMirror {
             }
         }
         session = next;
-        source.sendSuccess(() -> Component.literal((aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
+        source.sendSuccess(() -> Component.literal((wide ? "Wide mirror started" : aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
         return 1;
     }
 
-    private static RegionSnapshot fetch() {
+    private static Frame fetch(boolean wide) {
         try {
-            var data = JsonParser.parseString(SnapshotClient.read()).getAsJsonObject();
+            var data = JsonParser.parseString(wide ? SnapshotClient.readWide() : SnapshotClient.read()).getAsJsonObject();
             if (data.get("v").getAsInt() != 1 || !data.get("ready").getAsBoolean()
                 || !data.has("region") || data.get("region").isJsonNull()) return null;
-            return RegionSnapshot.parse(data.getAsJsonObject("region"));
+            var region = RegionSnapshot.parse(data.getAsJsonObject("region"));
+            double x = data.get("x").getAsDouble(), y = data.get("y").getAsDouble(), z = data.get("z").getAsDouble();
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return null;
+            if (Math.abs(x - region.originX()) > region.size() || Math.abs(y - region.originY()) > region.size() || Math.abs(z - region.originZ()) > region.size()) return null;
+            return new Frame(region, x, y, z);
         } catch (Exception e) { return null; }
     }
 
@@ -105,14 +113,16 @@ final class LiveMirror {
         Session s = session;
         if (s == null || s.level.getServer() != event.getServer()) return;
         if (s.pending != null && s.pending.isDone()) {
-            RegionSnapshot region = s.pending.getNow(null);
+            Frame frame = s.pending.getNow(null);
             s.pending = null;
-            if (region != null) {
+            if (frame != null) {
+                RegionSnapshot region = frame.region();
+                if (region.size() != s.side) { clear("Mirror stopped: region size mismatch, update both mods"); return; }
                 s.failures = 0;
-                if (!(s.aligned ? applyAligned(s, region) : apply(s, region))) { clear("Mirror stopped: area changed, unloaded, or test bounds reached"); return; }
+                if (!(s.aligned ? applyAligned(s, frame) : apply(s, region))) { clear("Mirror stopped: area changed, unloaded, or test bounds reached"); return; }
             } else if (++s.failures >= 5) { clear("Mirror stopped: Terraria connection lost"); return; }
         }
-        if (++s.ticks % 10 == 0 && s.pending == null) s.pending = CompletableFuture.supplyAsync(LiveMirror::fetch);
+        if (++s.ticks % 10 == 0 && s.pending == null) s.pending = CompletableFuture.supplyAsync(() -> fetch(s.wide));
     }
 
     private boolean apply(Session s, RegionSnapshot data) {
@@ -133,26 +143,28 @@ final class LiveMirror {
         return true;
     }
 
-    private boolean applyAligned(Session s, RegionSnapshot data) {
+    private boolean applyAligned(Session s, Frame frame) {
+        RegionSnapshot data = frame.region();
+        int side = data.size(), maxOffset = s.wide ? 48 : MAX_OFFSET, maxVisited = s.wide ? 32768 : MAX_VISITED;
         if (s.first == null) s.first = data;
         // Lock one translation for this session. Long differences protect against integer wraparound.
         long dx = (long)data.originX() - s.first.originX();
         long dy = (long)data.originY() - s.first.originY();
         long dz = (long)data.originZ() - s.first.originZ();
-        if (Math.abs(dx) > MAX_OFFSET || Math.abs(dy) > MAX_OFFSET || Math.abs(dz) > MAX_OFFSET) return false;
+        if (Math.abs(dx) > maxOffset || Math.abs(dy) > maxOffset || Math.abs(dz) > maxOffset) return false;
         BlockPos sample = s.origin.offset((int)dx, (int)dy, (int)dz);
 
         // Keep past known cells; never treat unloaded cells as air. Only edit previously empty space.
         Map<BlockPos, BlockState> desired = new HashMap<>();
         int newCells = 0;
-        for (int y = 0; y < SIDE; y++) for (int z = 0; z < SIDE; z++) for (int x = 0; x < SIDE; x++) {
+        for (int y = 0; y < side; y++) for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
             if (!data.knownAt(x,y,z)) continue;
             BlockPos p = sample.offset(x,y,z);
             if (!available(s.level,p) || !s.level.getBlockState(p).equals(s.placed.getOrDefault(p,AIR))) return false;
             if (!s.visited.contains(p)) newCells++;
             desired.put(p, data.solidAt(x,y,z) ? COLORS[data.rawIdAt(x,y,z) % COLORS.length] : AIR);
         }
-        if (s.visited.size() + newCells > MAX_VISITED) return false;
+        if (s.visited.size() + newCells > maxVisited) return false;
 
         // Abort on changes to old owned cells too; an external edit is never repaired over.
         for (var e : s.placed.entrySet())
@@ -167,8 +179,11 @@ final class LiveMirror {
             }
             s.visited.add(p);
         }
-        // The center is the sampled player's cell, not yet their precise rendered model.
-        s.level.sendParticles(ParticleTypes.FLAME,sample.getX()+3.5,sample.getY()+3.5,sample.getZ()+3.5,4,0.1,0.1,0.1,0);
+        // Transform fractional player position using the same fixed offset as terrain.
+        double px = s.origin.getX() + frame.x() - s.first.originX();
+        double py = s.origin.getY() + frame.y() - s.first.originY();
+        double pz = s.origin.getZ() + frame.z() - s.first.originZ();
+        s.level.sendParticles(ParticleTypes.FLAME, px, py, pz, 1, 0, 0, 0, 0);
         return true;
     }
 

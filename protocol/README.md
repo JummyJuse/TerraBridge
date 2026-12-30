@@ -1,6 +1,6 @@
 # Local snapshot protocol v1
 
-Transport: TCP IPv4 127.0.0.1:37651 only. A client connects and reads one UTF-8 JSON line, then the server closes the connection. No request bytes, commands, credentials, or game assets are transmitted. Max line: 4096 bytes; timeouts: 1500 ms. No remote access or game writes.
+Transport: TCP IPv4 127.0.0.1:37651 only. A client connects and reads one UTF-8 JSON line, then the server closes the connection. Legacy clients send no request bytes; optionally send ASCII `W` immediately on connect to request a 15-cell cube. The server waits up to about 100 ms for this optional byte. Max line: 4096 bytes (legacy) or 16384 bytes (wide); client timeouts: 1500 ms. First wide response may be not-ready until the game thread captures the region. No commands, credentials, or game assets are transmitted. No remote access or game writes.
 
 Ready example:
 ```json
@@ -13,3 +13,6 @@ The listener is opt-in and single-player only, with no persistent data. A future
 Optional v1 sample fields `tileId` and `dropId` are raw Terraria registry values read from TerraVoxel's public block palette, or null when unavailable. Negative values are preserved as reported; do not infer semantics. They are hints for an explicit mapping, not Minecraft registry IDs.
 
 Optional `region` snapshot: `ox`, `oy`, `oz` are raw integer origin coordinates; `size` is 7; `ids` and `flags` are base64-encoded arrays of exactly 343 bytes, indexed as `(dy * 7 + dz) * 7 + dx`. Flag 0 = unloaded (ID meaningless), 1 = loaded nonsolid, 2 = loaded solid, 3 = loaded but solidity unknown. A missing or null region is supported by old readers. It is a bounded game-thread sample, not an exact collision mesh. All raw IDs are version-dependent.
+
+
+Wide region: `size` is 15 and both arrays have 3375 bytes. Index is `(dy * size + dz) * size + dx`. The server samples it about twice per second after a wide request; coordinates and region come from the same capture. Legacy region remains size 7.
