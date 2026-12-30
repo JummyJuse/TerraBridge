@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
@@ -20,6 +21,7 @@ public sealed class BridgeSystem : ModSystem
     private CancellationTokenSource? cancellation;
     private volatile string snapshot = NotReady;
     private int ticks;
+    private bool hotkeyWasDown;
     private PropertyInfo? activeProperty, gameProperty;
     private FieldInfo? worldField, playerField, positionField;
     private MethodInfo? getBlock, isLoaded;
@@ -69,8 +71,27 @@ public sealed class BridgeSystem : ModSystem
         }
     }
 
+    // TerraVoxel can intercept normal chat; use a separate physical key.
+    public override void PostUpdateInput() => PollHotkey();
+
+    private void PollHotkey()
+    {
+        if (Main.dedServ) return;
+        bool down = Keyboard.GetState().IsKeyDown(Keys.F8);
+        bool pressed = down && !hotkeyWasDown;
+        hotkeyWasDown = down;
+        if (!pressed || Main.gameMenu || Main.netMode != NetmodeID.SinglePlayer ||
+            Main.instance == null || !Main.instance.IsActive) return;
+        string message;
+        if (listener == null) message = StartBridge();
+        else { StopBridge(); message = "TerraBridge stopped."; }
+        Main.NewText(message);
+        Mod.Logger.Info(message);
+    }
+
     public override void PostUpdateEverything()
     {
+        PollHotkey();
         if (listener == null) return;
         if (Main.netMode != NetmodeID.SinglePlayer) { StopBridge(); return; }
         if (++ticks % 10 == 0) Capture();

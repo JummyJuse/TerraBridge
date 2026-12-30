@@ -20,11 +20,11 @@ The GitHub Actions build is experimental and has not been validated in a running
 ## Test in game
 
 1. Launch Terraria, enter a fresh **single-player** TerraVoxel 3D world.
-2. In Terraria chat, type `/terrabridge start`.
+2. Press **F8** while Terraria is focused to start the bridge (or type `/terrabridge start` if chat works).
 3. Launch Minecraft with TerraBridge installed and enter a disposable single-player world with commands enabled.
 4. Run `/terrabridge status`. It should display TerraVoxel's raw XYZ and a nearby raw block ID.
 5. Move in Terraria, run the Minecraft command again, and compare the coordinates.
-6. In Terraria, type `/terrabridge stop` when finished. Leaving the world also closes the listener.
+6. Press **F8** again in Terraria to stop, or type `/terrabridge stop`. Leaving the world also closes the listener.
 
 The listener binds only to IPv4 loopback port 37651. Minecraft reads data asynchronously; no game-state access occurs on network threads. See protocol/README.md for the wire contract.
 
@@ -55,3 +55,5 @@ Strict policy is opt-in per world. It starts with an empty allowlist, so populat
 - `/terrabridge strict reload` after editing `terrabridge-strict.json` at the root of that world.
 
 Operator permission level 4 required. Applies in all dimensions of the selected world when enabled. Blocks ordinary placement, item use, interaction with unmapped blocks/entities, attacking with unmapped items or against unmapped entities, pickup of disallowed items, and mob spawn position checks. Empty hands, air, and player entities remain usable. Existing blocks may be mined with allowed tools; items on the ground are not removed. No automatic matching, terrain replacement, recipe/trade/loot table filtering, creative-tab filtering, inventory cleanup, or comprehensive bypass protection yet. Use disposable test worlds. Strict off restores normal behavior, except legitimate gameplay changes performed while enabled remain.
+
+F8 is a fixed physical toggle for the local single-player diagnostic, with a status message in Terraria and its log. It bypasses the normal chat input.
