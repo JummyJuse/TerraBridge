@@ -6,13 +6,19 @@ import java.nio.charset.StandardCharsets;
 
 public final class SnapshotClient {
     private SnapshotClient() {}
-    public static String read() throws IOException { return read(false); }
-    static String readWide() throws IOException { return read(true); }
-    private static String read(boolean wide) throws IOException {
+    public static String read() throws IOException { return read(false, null); }
+    static String readWide() throws IOException { return read(true, null); }
+    static String readLinked(double[] peer) throws IOException { return read(true, peer); }
+    private static String read(boolean wide, double[] peer) throws IOException {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("127.0.0.1", 37651), 1500);
             socket.setSoTimeout(1500);
-            if (wide) { socket.getOutputStream().write('W'); socket.getOutputStream().flush(); }
+            if (wide) {
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                out.writeByte(peer == null ? 'W' : 'P');
+                if (peer != null) for (double value : peer) out.writeDouble(value);
+                out.flush();
+            }
             InputStream in = new BufferedInputStream(socket.getInputStream());
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             while (data.size() < (wide ? 16384 : 4096)) {

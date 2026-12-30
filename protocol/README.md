@@ -16,3 +16,6 @@ Optional `region` snapshot: `ox`, `oy`, `oz` are raw integer origin coordinates;
 
 
 Wide region: `size` is 15 and both arrays have 3375 bytes. Index is `(dy * size + dz) * size + dx`. The server samples it about twice per second after a wide request; coordinates and region come from the same capture. Legacy region remains size 7.
+
+
+Optional linked test: ASCII `P` followed by exactly three big-endian IEEE 754 doubles (raw TerraVoxel X, Y, Z, 24 bytes). This requests the wide snapshot and publishes an ephemeral peer position; nonfinite or out-of-range values are ignored. `peerState` is the last game-thread marker status, not an immediate acknowledgment. The receiver expires the position after two seconds. Only a visual marker may be emitted; no authoritative game state is changed.

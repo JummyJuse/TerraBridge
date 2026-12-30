@@ -28,7 +28,7 @@ final class LiveMirror {
     private static final BlockState AIR = Blocks.AIR.defaultBlockState();
     private static final BlockState[] COLORS = { Blocks.LIGHT_GRAY_CONCRETE.defaultBlockState(), Blocks.GRAY_CONCRETE.defaultBlockState(), Blocks.BROWN_CONCRETE.defaultBlockState(), Blocks.GREEN_CONCRETE.defaultBlockState(), Blocks.BLUE_CONCRETE.defaultBlockState(), Blocks.YELLOW_CONCRETE.defaultBlockState(), Blocks.RED_CONCRETE.defaultBlockState(), Blocks.WHITE_CONCRETE.defaultBlockState() };
     private Session session;
-    private record Frame(RegionSnapshot region, double x, double y, double z) {}
+    private record Frame(RegionSnapshot region, double x, double y, double z, String peerState) {}
 
     private static final class Session {
         final ServerLevel level;
@@ -36,13 +36,14 @@ final class LiveMirror {
         final CommandSourceStack owner;
         final Map<BlockPos, BlockState> placed = new HashMap<>();
         final Set<BlockPos> visited = new HashSet<>();
-        final boolean aligned, wide, avatarMode;
+        final boolean aligned, wide, avatarMode, linked;
+        String peerState = "waiting";
         RemoteAvatar avatar;
         final int side;
         RegionSnapshot first;
         CompletableFuture<Frame> pending;
         int ticks, failures;
-        Session(CommandSourceStack s, BlockPos p, boolean aligned, boolean wide, boolean avatarMode) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; this.wide = wide; this.avatarMode = avatarMode; side = wide ? 15 : SIDE; }
+        Session(CommandSourceStack s, BlockPos p, boolean aligned, boolean wide, boolean avatarMode, boolean linked) { owner = s; level = s.getLevel(); origin = p; this.aligned = aligned; this.wide = wide; this.avatarMode = avatarMode; this.linked = linked; side = wide ? 15 : SIDE; }
         boolean inside(BlockPos p) {
             if (aligned) return visited.contains(p);
             int x = p.getX() - origin.getX(), y = p.getY() - origin.getY(), z = p.getZ() - origin.getZ();
@@ -59,17 +60,18 @@ final class LiveMirror {
 
     LiteralArgumentBuilder<CommandSourceStack> commands() {
         return Commands.literal("mirror").requires(s -> s.hasPermission(2))
-            .then(Commands.literal("start").executes(c -> start(c.getSource(), false, false, false)))
-            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true, false, false)))
-            .then(Commands.literal("wide").executes(c -> start(c.getSource(), true, true, false)))
-            .then(Commands.literal("avatar").executes(c -> start(c.getSource(), true, true, true)))
+            .then(Commands.literal("start").executes(c -> start(c.getSource(), false, false, false, false)))
+            .then(Commands.literal("aligned").executes(c -> start(c.getSource(), true, false, false, false)))
+            .then(Commands.literal("wide").executes(c -> start(c.getSource(), true, true, false, false)))
+            .then(Commands.literal("avatar").executes(c -> start(c.getSource(), true, true, true, false)))
+            .then(Commands.literal("linked").executes(c -> start(c.getSource(), true, true, true, true)))
             .then(Commands.literal("stop").executes(c -> {
                 if (session == null) { c.getSource().sendFailure(Component.literal("No live mirror")); return 0; }
                 clear("Mirror stopped");
                 return 1;
             }))
             .then(Commands.literal("status").executes(c -> {
-                String status = session == null ? "Mirror off" : "Mirror " + (session.avatarMode ? "avatar" : session.wide ? "wide" : session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size();
+                String status = session == null ? "Mirror off" : "Mirror " + (session.linked ? "linked" : session.avatarMode ? "avatar" : session.wide ? "wide" : session.aligned ? "aligned" : "follow") + "; solid cells: " + session.placed.size() + ", visited: " + session.visited.size() + (session.linked ? "; Terraria peer: " + session.peerState : "");
                 c.getSource().sendSuccess(() -> Component.literal(status), false);
                 return 1;
             }));
@@ -79,14 +81,14 @@ final class LiveMirror {
         return !level.isOutsideBuildHeight(p) && level.hasChunkAt(p);
     }
 
-    private int start(CommandSourceStack source, boolean aligned, boolean wide, boolean avatarMode) {
+    private int start(CommandSourceStack source, boolean aligned, boolean wide, boolean avatarMode, boolean linked) {
         if (session != null) { source.sendFailure(Component.literal("Stop the current mirror first")); return 0; }
         if (!(source.getEntity() instanceof ServerPlayer) || !source.getServer().isSingleplayer()) {
             source.sendFailure(Component.literal("Use a disposable single-player world for this test")); return 0;
         }
         int side = wide ? 15 : SIDE;
         BlockPos p = BlockPos.containing(source.getPosition()).offset(5, 3, -side / 2);
-        Session next = new Session(source, p, aligned, wide, avatarMode);
+        Session next = new Session(source, p, aligned, wide, avatarMode, linked);
         for (int y = 0; y < side; y++) for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) {
             BlockPos at = p.offset(x, y, z);
             if (!available(next.level, at) || !next.level.getBlockState(at).equals(AIR)) {
@@ -95,20 +97,22 @@ final class LiveMirror {
             }
         }
         session = next;
-        source.sendSuccess(() -> Component.literal((avatarMode ? "Avatar mirror started" : wide ? "Wide mirror started" : aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
+        source.sendSuccess(() -> Component.literal((linked ? "Linked mirror started" : avatarMode ? "Avatar mirror started" : wide ? "Wide mirror started" : aligned ? "Aligned mirror started" : "Live mirror started") + ", look east and up. Stop before leaving the world."), false);
         return 1;
     }
 
-    private static Frame fetch(boolean wide) {
+    private static Frame fetch(boolean wide, double[] peer) {
         try {
-            var data = JsonParser.parseString(wide ? SnapshotClient.readWide() : SnapshotClient.read()).getAsJsonObject();
+            var data = JsonParser.parseString(peer != null ? SnapshotClient.readLinked(peer) : wide ? SnapshotClient.readWide() : SnapshotClient.read()).getAsJsonObject();
             if (data.get("v").getAsInt() != 1 || !data.get("ready").getAsBoolean()
                 || !data.has("region") || data.get("region").isJsonNull()) return null;
             var region = RegionSnapshot.parse(data.getAsJsonObject("region"));
             double x = data.get("x").getAsDouble(), y = data.get("y").getAsDouble(), z = data.get("z").getAsDouble();
             if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return null;
             if (Math.abs(x - region.originX()) > region.size() || Math.abs(y - region.originY()) > region.size() || Math.abs(z - region.originZ()) > region.size()) return null;
-            return new Frame(region, x, y, z);
+            String peerState = data.has("peerState") && !data.get("peerState").isJsonNull() ? data.get("peerState").getAsString() : "unsupported";
+            if (!Set.of("waiting", "emitting", "outside_range", "unloaded", "unsupported", "failed").contains(peerState)) peerState = "unsupported";
+            return new Frame(region, x, y, z, peerState);
         } catch (Exception e) { return null; }
     }
 
@@ -126,6 +130,7 @@ final class LiveMirror {
                 RegionSnapshot region = frame.region();
                 if (region.size() != s.side) { clear("Mirror stopped: region size mismatch, update both mods"); return; }
                 s.failures = 0;
+                s.peerState = frame.peerState();
                 if (!(s.aligned ? applyAligned(s, frame) : apply(s, region))) { clear("Mirror stopped: area changed, unloaded, or test bounds reached"); return; }
             } else if (++s.failures >= 5) { clear("Mirror stopped: Terraria connection lost"); return; }
         }
@@ -135,7 +140,15 @@ final class LiveMirror {
             }
             s.avatar.tick();
         }
-        if (++s.ticks % 10 == 0 && s.pending == null) s.pending = CompletableFuture.supplyAsync(() -> fetch(s.wide));
+        if (++s.ticks % 10 == 0 && s.pending == null) {
+            // Invert the same fixed terrain offset; read owner coordinates only on the server thread.
+            final double[] peer = s.linked && s.first != null ? new double[] {
+                owner.getX() - s.origin.getX() + s.first.originX(),
+                owner.getY() - s.origin.getY() + s.first.originY(),
+                owner.getZ() - s.origin.getZ() + s.first.originZ()
+            } : null;
+            s.pending = CompletableFuture.supplyAsync(() -> fetch(s.wide, peer));
+        }
     }
 
     private boolean apply(Session s, RegionSnapshot data) {
